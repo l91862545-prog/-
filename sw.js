@@ -1,2 +1,37 @@
-const CACHE="moonlit-pet-v4.0.4";const ASSETS=["./assets/butt_poke.webp","./assets/butt_escape.webp","./assets/butt_hammer.webp","./assets/cheek_weary.webp","./assets/cheek_counter.webp","./assets/cheek_rub.webp","./assets/cheek_tap.webp","./assets/cheek_repeat.webp","./assets/cheek_angry.webp","./assets/cheek_hold.webp","./assets/bed_mid_lamp.webp","./assets/bed_mid_lights.webp","./assets/bed_mid_moon.webp","./assets/bed_mid_pillow.webp","./assets/bed_newyear_fu.webp","./assets/bed_newyear_lights.webp","./assets/bed_newyear_pillow.webp","./assets/festival_mooncake.webp","./assets/festival_radish.webp","./assets/mid_cake.webp","./assets/mid_flowers.webp","./assets/mid_garland.webp","./assets/mid_rabbit.webp","./assets/mid_round.webp","./assets/newyear_couplet_left.webp","./assets/newyear_couplet_right.webp","./assets/newyear_flowers.webp","./assets/newyear_garland.webp","./assets/newyear_gold.webp","./assets/newyear_lion.webp","./assets/gift_giving.webp","./assets/cream_mug.webp","./assets/heart_cookies.webp","./assets/bear_warmer.webp","./assets/moon_bookmark.webp","./assets/scented_candle.webp","./assets/rose_dome.webp","./assets/bathroom.webp","./assets/study.webp","./assets/wave.webp","./assets/window_gazing.webp","./assets/blanket.webp","./assets/ask_pet.webp","./assets/snack.webp","./assets/lie_wait.webp","./", "./index.html", "./style.css?v=4040", "./state.js?v=4040", "./app.js?v=4040", "./manifest.webmanifest", "./assets/flower.webp", "./assets/flower_alt.webp", "./assets/kiss_back_alt.webp", "./assets/kneel.webp", "./assets/keyboard_click.mp3", "./assets/angry.webp", "./assets/animations.json", "./assets/bath.webp", "./assets/eat.webp", "./assets/icon-180.png", "./assets/icon-192.png", "./assets/icon-512.png", "./assets/idle.webp", "./assets/nuzzle.webp", "./assets/portrait.webp", "./assets/room.webp", "./assets/shy.webp", "./assets/sleep.webp", "./assets/walk.webp", "./assets/work.webp", "./assets/hug.webp", "./assets/reading.webp", "./assets/lumi.webp", "./assets/amber.webp", "./assets/bedroom.webp", "./assets/sleep_bed.webp", "./assets/hug_amber.webp", "./assets/hug_lumi.webp", "./assets/writing_note.webp", "./assets/pets_cuddle.webp", "./assets/pets_sleep.png", "./assets/love_note.png", "./assets/peek.webp", "./assets/kiss_back.webp", "./assets/cling.webp", "./assets/living_presents.webp", "./assets/living_garland.webp", "./assets/moon_pendant.webp", "./assets/living_tie.webp", "./assets/page.mp3", "./assets/cake_heart.webp", "./assets/cake_caramel.webp", "./assets/stretch.webp", "./assets/bed_wreath.webp", "./assets/bed_garland.webp", "./assets/living_plush.webp", "./assets/living_tree.webp", "./assets/music_box.webp", "./assets/living_wreath.webp", "./assets/bed_lights.webp", "./assets/cake_strawberry.webp", "./assets/rain.mp3", "./assets/bunny_plush.webp", "./assets/dried_flowers.webp", "./assets/cat_plush.webp", "./assets/bed_tree.webp", "./assets/cake_blueberry.webp", "./assets/purr.mp3", "./assets/cake_matcha.webp", "./assets/wish_jar.webp", "./assets/cake_chocolate.webp", "./assets/rub_eyes.webp", "./assets/rain_v25.mp3", "./assets/rain_v50.mp3", "./assets/rain_v75.mp3", "./assets/page_v25.mp3", "./assets/page_v50.mp3", "./assets/page_v75.mp3", "./assets/purr_v25.mp3", "./assets/purr_v50.mp3", "./assets/purr_v75.mp3", "./assets/bgm-autumn.mp3", "./assets/bgm-lofi.mp3", "./assets/bgm-dreamy.mp3"];
-self.addEventListener('install',e=>e.waitUntil(caches.open(CACHE).then(c=>c.addAll(ASSETS)).then(()=>self.skipWaiting())));self.addEventListener('activate',e=>e.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('moonlit-pet-')&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));self.addEventListener('fetch',e=>{const r=e.request;if(r.method!=='GET'||!r.url.startsWith(self.registration.scope))return;e.respondWith((async()=>{const c=await caches.open(CACHE);if(r.mode==='navigate'){try{return await fetch(r)}catch{return (await c.match('./index.html'))||Response.error()}}let hit=await c.match(r);if(!hit&&/\/assets\/bgm-(autumn|lofi|dreamy)\.mp3$/.test(new URL(r.url).pathname)){try{const full=await fetch(r.url);if(full.ok&&full.status===200){hit=full;try{await c.put(r.url,full.clone());}catch(e){}}else return fetch(r);}catch(e){return Response.error();}}if(hit){const range=r.headers.get('range');if(range&&/\.mp3(?:\?|$)/i.test(r.url)){const bytes=await hit.arrayBuffer(),n=bytes.byteLength,m=/^bytes=(\d*)-(\d*)$/.exec(range);if(!m||(!m[1]&&!m[2]))return new Response(null,{status:416,headers:{'Content-Range':`bytes */${n}`}});let start=m[1]?Number(m[1]):Math.max(0,n-Number(m[2])),end=m[1]&&m[2]?Math.min(n-1,Number(m[2])):n-1;if(start>=n||end<start)return new Response(null,{status:416,headers:{'Content-Range':`bytes */${n}`}});return new Response(bytes.slice(start,end+1),{status:206,headers:{'Content-Type':'audio/mpeg','Content-Range':`bytes ${start}-${end}/${n}`,'Content-Length':String(end-start+1),'Accept-Ranges':'bytes'}});}return hit;}return fetch(r)})())});
+const appRoot = new URL(self.registration.scope);
+const cachePrefix = 'little-storage:'+appRoot.pathname+':';
+const cacheName = cachePrefix+'2d904c83ad23';
+const entry = new URL('index.html', appRoot);
+self.addEventListener('install', event => event.waitUntil((async () => {
+ const response = await fetch(entry, {cache:'reload'});
+ if (!response.ok || !(await response.clone().text()).includes('name="little-storage-web-app"')) {
+  throw new Error('小倉庫首頁無法快取。');
+ }
+ await (await caches.open(cacheName)).put(entry, response);
+ await self.skipWaiting();
+})()));
+self.addEventListener('activate', event => event.waitUntil((async () => {
+ for (const key of await caches.keys()) {
+  if (key.startsWith(cachePrefix) && key !== cacheName) await caches.delete(key);
+ }
+ await self.clients.claim();
+})()));
+self.addEventListener('fetch', event => {
+ const request = event.request;
+ const url = new URL(request.url);
+ if (request.mode !== 'navigate' || request.method !== 'GET' || url.origin !== appRoot.origin ||
+     (url.pathname !== appRoot.pathname && url.pathname !== entry.pathname)) return;
+ event.respondWith((async () => {
+  const cache = await caches.open(cacheName);
+  try {
+   const response = await fetch(request);
+   if (response.ok && !response.redirected && (response.headers.get('Content-Type') || '').includes('text/html')) {
+    const copy = response.clone();
+    if ((await copy.text()).includes('name="little-storage-web-app"')) await cache.put(entry, response.clone());
+   }
+   return response;
+  } catch (error) {
+   return (await cache.match(entry)) || new Response('需要連網開啟小倉庫。', {status:503,headers:{'content-type':'text/plain; charset=utf-8'}});
+  }
+ })());
+});
