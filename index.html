@@ -745,7 +745,7 @@ let service,repo,view='chat',busy=false,drawer=false,search='',drafts=new Map(),
 let autoTask=null,autoPausedUntil=0,networkController=null;
 function refreshOperation(){const panel=$('#operation-status');if(!panel)return;panel.hidden=!(busy||autoTask);if(panel.hidden)return;$('#operation-label').textContent=autoTask?'自動工作進行中（點選功能會停止等待）':networkController||service?.activeController?'正在等候 API 回覆':'正在處理本機資料';$('#operation-stop').hidden=!(autoTask||networkController||service?.activeController);}
 function cancelOperation(){autoPausedUntil=Date.now()+60000;autoTask?.controller.abort();networkController?.abort();service?.cancel();}
-function runAutomatic(task){if(autoTask||busy||!service||document.hidden||$('#modal').open||drawer||Date.now()<autoPausedUntil)return;const controller=new AbortController(),job={controller,promise:null};autoTask=job;job.promise=Promise.resolve().then(()=>{if(!controller.signal.aborted)return task();}).catch(e=>{if(!controller.signal.aborted)toast(e.message||'自動工作失敗。',true);}).finally(()=>{if(autoTask===job)autoTask=null;refreshOperation();});return job.promise;}
+function runAutomatic(task,{manual=false}={}){if(autoTask||busy||!service||document.hidden||$('#modal').open||drawer||(!manual&&Date.now()<autoPausedUntil))return;const controller=new AbortController(),job={controller,promise:null};autoTask=job;job.promise=Promise.resolve().then(()=>{if(!controller.signal.aborted)return task();}).catch(e=>{if(!controller.signal.aborted)toast(e.message||'自動工作失敗。',true);}).finally(()=>{if(autoTask===job)autoTask=null;refreshOperation();});return job.promise;}
 async function stopAutomatic(){const job=autoTask;autoPausedUntil=Date.now()+60000;if(job){cancelOperation();await job.promise;}}
 function busyNotice(){toast('目前正在處理資料；可以使用上方停止按鈕結束 API 等候。');}
 async function taskNetwork(fn,timeoutMs){const controller=new AbortController(),signal=autoTask?.controller.signal;const cancel=()=>controller.abort();if(signal?.aborted)cancel();else signal?.addEventListener('abort',cancel,{once:true});networkController=controller;refreshOperation();try{return await C.withDeadline(fn,{signal:controller.signal,timeoutMs});}finally{signal?.removeEventListener('abort',cancel);if(networkController===controller)networkController=null;refreshOperation();}}
@@ -773,7 +773,7 @@ function toast(message,error=false){const e=$('#toast');e.textContent=message;e.
 function date(s,opts){const d=new Date(s);return Number.isNaN(+d)?'':d.toLocaleString('zh-TW',opts||{hour:'2-digit',minute:'2-digit',hour12:false});}
 function dayLabel(value){const d=LittleLife.localDate(new Date(value)),today=LittleLife.localDate(),y=new Date();y.setDate(y.getDate()-1);if(d===today)return '今天';if(d===LittleLife.localDate(y))return '昨天';return d.slice(0,4)===today.slice(0,4)?Number(d.slice(5,7))+' 月 '+Number(d.slice(8))+' 日':d;}
 function retainDraft(){const t=$('#message-input');if(t)drafts.set(draftKey(),t.value);}
-async function change(fn,message,preserveChat=false){if(busy){busyNotice();return false;}retainDraft();busy=true;refreshOperation();document.body.classList.add('working');try{await service.change(fn);if(message)toast(message);return true;}catch(e){if(!autoTask?.controller.signal.aborted)toast(e.message||'儲存失敗，請匯出備份。',true);return false;}finally{busy=false;document.body.classList.remove('working');refreshOperation();render(preserveChat);}}
+async function change(fn,message,preserveChat=false,onError){if(busy){busyNotice();return false;}retainDraft();busy=true;refreshOperation();document.body.classList.add('working');try{await service.change(fn);if(message)toast(message);return true;}catch(e){onError?.(e);if(!autoTask?.controller.signal.aborted)toast(e.message||'儲存失敗，請匯出備份。',true);return false;}finally{busy=false;document.body.classList.remove('working');refreshOperation();render(preserveChat);}}
 function navButton(route,label,n){return `<button class="nav-item ${view===route?'active':''}" data-view="${route}">${icon(n)}<span>${label}</span>${view===route?'<span class="nav-dot"></span>':''}</button>`;}
 function render(preserveChat=false){
  const previousPane=preserveChat?$('#messages'):null;const oldTop=previousPane?.scrollTop;const oldAnchor=previousPane&&[...previousPane.querySelectorAll('[data-message-id]')].find(el=>el.getBoundingClientRect().bottom>previousPane.getBoundingClientRect().top);const anchorId=oldAnchor?.dataset.messageId;const anchorOffset=oldAnchor?oldAnchor.getBoundingClientRect().top-previousPane.getBoundingClientRect().top:0;
@@ -791,7 +791,7 @@ function render(preserveChat=false){
  <div class="thread-heading"><span>這個世界的對話</span><button class="icon-btn" data-action="new-thread" aria-label="新增對話" title="新增對話">${icon('plus')}</button></div>
  <label class="search-box">${icon('search')}<input id="thread-search" placeholder="找一段對話" value="${esc(search)}" aria-label="搜尋目前世界的對話"></label>
  ${E.backupDue(w().settings)?`<div class="notice backup-reminder">好久沒備份了。<button type="button" class="text-button" data-action="export-backup">立即匯出</button></div>`:''}<div class="thread-list">${threads.map(t=>`<button class="thread ${t.id===thread?.id?'selected':''}" data-thread="${t.id}"><span>${icon('chat')}</span><div>${esc(t.title)}<small>${roomLabel(t)} · ${date(t.updatedAt,{month:'short',day:'numeric'})}${unread.has(t.id)?' · 未讀':''}</small></div></button>`).join('')||'<div class="list-empty">還沒有對話，<br>從一句話開始就好。</div>'}</div></div>
- <div class="sidebar-bottom">${navButton('settings','設定與備份','settings')}<div class="local-status"><i></i>留在這台裝置 <span>v0.2.17</span></div></div></aside>
+ <div class="sidebar-bottom">${navButton('settings','設定與備份','settings')}<div class="local-status"><i></i>留在這台裝置 <span>v0.2.18</span></div></div></aside>
  <main class="main ${view==='chat'?'chat-mode messenger':''}"><header class="topbar"><button class="icon-btn mobile-only" data-action="open-drawer" aria-label="打開選單">${icon('menu')}</button><div class="breadcrumb"><span>${esc(character.name)}</span><span class="slash">/</span><select id="world-select" aria-label="切換世界">${w().worlds.filter(x=>x.characterId===character.id).map(x=>`<option value="${x.id}" ${x.id===world.id?'selected':''}>${esc(x.name)}</option>`).join('')}</select></div><button type="button" class="provider-pill" data-action="thread-model" title="快速切換聊天室模型"><i></i>${esc(provider?.label||model.provider)}<span class="wide-text"> · ${esc(model.model)}</span></button><button class="icon-btn context-button" data-action="context" aria-label="查看本次上下文" title="查看本次上下文">${icon('file')}</button></header>
  ${view==='chat'?chatPage(character,world,thread):view==='profile'?profilePage(character,world):['feed','records'].includes(view)?lifePage(view,character,world):settingsPage()}
  </main>`;
@@ -892,7 +892,7 @@ function lifePage(route,character,world){
  <section class="life-card"><h2>開啟小倉庫時自動更新</h2>${proactivePanel(world)}<form id="routine-form">
  <label class="checkbox"><input type="checkbox" name="post" ${world.dailyPost===true?'checked':''}>每天讓角色發一則動態</label>
  <label class="checkbox"><input type="checkbox" name="diary" ${world.dailyDiary===true?'checked':''}>每天讓角色寫一篇日記</label>
- <label class="checkbox"><input type="checkbox" name="lifeAccess" ${world.lifeAccess===true?'checked':''}>允許此世界的角色在私聊讀取經期、喝水、睡眠紀錄</label><p class="hint">啟用後，近期紀錄會傳送給選定的 API；不提供給群聊、動態或日記。</p><button class="button secondary" type="submit">儲存自動更新</button></form></section>
+ <label class="checkbox"><input type="checkbox" name="lifeAccess" ${world.lifeAccess===true?'checked':''}>允許此世界的角色在私聊讀取經期、喝水、睡眠紀錄</label><p class="hint">啟用後，近期紀錄會傳送給選定的 API；不提供給群聊、動態或日記。</p><button class="button secondary" type="submit">儲存自動更新</button></form>${dailyLifePanel(world,character)}<button type="button" class="button secondary" data-action="retry-daily-life">立即補跑今日更新</button></section>
  <section class="life-card"><h2>行程與紀念日</h2><button class="button secondary" data-action="new-event">新增日期或行程</button>
  ${events.map(row=>`<p><time>${esc(row.date)}</time> ${esc(row.text)}${row.annual===true?' · 每年':''}</p>`).join('')}</section>
  <section class="life-card"><h2>角色群聊</h2><button class="button secondary" data-action="new-group">建立群聊</button>
@@ -958,7 +958,7 @@ function bindLife(){
    const current=d.worlds.find(row=>row.id===world.id);
    current.dailyPost=form.has('post');
    current.dailyDiary=form.has('diary');current.lifeAccess=form.has('lifeAccess');
-  },'日常更新設定已儲存。')){dailyAttempt='';runDailyLife();}
+  },'日常更新設定已儲存。')){runAutomatic(()=>runDailyLife({force:true}),{manual:true});}
  };
  for(const button of document.querySelectorAll('[data-group-manage]')){
   button.onclick=()=>manageGroup(button.dataset.groupManage);
@@ -1054,30 +1054,44 @@ async function manageGroup(id){
   }))throw Error('沒有完成操作。');
  }});
 }
-let dailyAttempt='';
-async function runDailyLife(){
+const dailyAttempts=new Map();
+function dailyDone(workspace,worldId,today,collection){return workspace.life[collection].some(row=>row.worldId===worldId&&row.date===today&&!LittleLife.isDemo(row)&&(collection!=='posts'||row.automatic===true));}
+function dailyLifePanel(world,character){
+ const today=LittleLife.localDate(),model=C.effectiveModel(w(),character,null);
+ const rows=[['posts','動態','dailyPost'],['diaries','日記','dailyDiary']].map(([collection,label,flag])=>{
+  const attempt=dailyAttempts.get(world.id+':'+today+':'+collection);
+  const status=!world[flag]?'未啟用':dailyDone(w(),world.id,today,collection)?'今日已完成':model.provider==='mock'?'示範模型（不生成正式紀錄）':attempt?.state==='failed'?'失敗：'+attempt.error+'（可立即補跑，或稍後自動重試）':attempt?.state==='cancelled'?'已中止，稍後可重試':'等待執行';
+  return `<p class="hint">${label}：${esc(status)}</p>`;
+ });
+ return `<p class="hint">自動更新使用：${esc(model.provider)} / ${esc(model.model)}。僅在小倉庫開啟且選中此世界時執行。</p>${rows.join('')}`;
+}
+async function runDailyLife({force=false}={}){
  if(!service||busy||document.hidden||$('#modal').open)return;
  const {world,character}=scope(),today=LittleLife.localDate();
- if(!world.dailyPost&&!world.dailyDiary)return;
- const key=world.id+':'+today;
- if(dailyAttempt===key)return;
- const tasks=[];
- if(world.dailyPost&&!w().life.posts.some(row=>row.worldId===world.id&&row.date===today&&row.automatic===true&&!LittleLife.isDemo(row))){
-  tasks.push(['posts','請發一則短短的日常動態。']);
- }
- if(world.dailyDiary&&!w().life.diaries.some(row=>row.worldId===world.id&&row.date===today&&!LittleLife.isDemo(row))){
-  tasks.push(['diaries','請寫今天的一小段第一人稱日記。']);
- }
- if(!tasks.length)return;
- dailyAttempt=key;
- for(const [collection,instruction] of tasks){
+ if(!world.dailyPost&&!world.dailyDiary){if(force)toast('請先勾選並儲存自動更新項目。');return;}
+ const model=C.effectiveModel(w(),character,null);
+ if(model.provider==='mock'){if(force)toast('角色預設為示範模型，請先設定正式 API 模型。',true);return;}
+ const tasks=[['posts','請發一則短短的日常動態。','dailyPost'],['diaries','請寫今天的一小段第一人稱日記。','dailyDiary']];
+ let pending=0,completed=0;
+ for(const [collection,instruction,flag] of tasks){
   if(scope().world.id!==world.id||document.hidden||autoTask?.controller.signal.aborted)break;
-  await change(async d=>{
+  if(!world[flag]||dailyDone(w(),world.id,today,collection))continue;
+  const key=world.id+':'+today+':'+collection,previous=dailyAttempts.get(key);
+  if(!force&&previous&&Date.now()<previous.next)continue;
+  pending++;
+  let failure='';
+  const ok=await change(async d=>{
+   if(dailyDone(d,world.id,today,collection))return;
    const text=await lifeText(d,instruction,character);
+   if(!text||/^（示範）/.test(text))throw Error('模型未回傳正式內容。');
    d.life[collection].push({id:C.id(),worldId:world.id,author:character.name,date:today,text,automatic:true,comments:[]});
-  });
+  },undefined,true,e=>{failure=String(e?.message||'更新失敗').slice(0,300);});
+  if(ok){dailyAttempts.delete(key);completed++;}
+  else if(autoTask?.controller.signal.aborted){dailyAttempts.set(key,{state:'cancelled',next:Date.now()+60000});}
+  else {dailyAttempts.set(key,{state:'failed',error:failure||'更新失敗',next:Date.now()+15*60000});}
+  if(view==='feed')render(true);
  }
- if(autoTask?.controller.signal.aborted)dailyAttempt='';
+ if(force&&!autoTask?.controller.signal.aborted){if(!pending)toast('今日已完成，無須重複生成。');else if(completed===pending)toast('今日自動更新已完成。');else toast('部分更新未完成，請查看上方狀態。',true);}
 }
 async function lifeAction(name,character,world){
  const worldId=world.id,today=LittleLife.localDate();
@@ -1379,6 +1393,7 @@ function threadChapter(thread,character,world,index,total,heading){const rows=me
 function worldMarkdown(character,world){const parts=['# '+character.name+'｜'+world.name,'','角色：'+character.name,'世界：'+world.name,'匯出時間：'+exportStamp(),''];const threads=sortedThreads(world.id);if(!threads.length)parts.push('（這個世界目前沒有對話。）','');else threads.forEach((t,i)=>{if(i)parts.push('','---','','## 下一個聊天室','');parts.push(threadChapter(t,character,world,i,threads.length,2),'');});return parts.join('\n');}
 function characterMarkdown(character){const parts=['# '+character.name+'｜全部劇情','','角色：'+character.name,'匯出時間：'+exportStamp(),''];const worlds=w().worlds.filter(x=>x.characterId===character.id);worlds.forEach((world,wi)=>{if(wi)parts.push('','---','','# 下一個世界','');parts.push('## 世界 '+(wi+1)+' / '+worlds.length+'｜'+world.name,'');const threads=sortedThreads(world.id);if(!threads.length){parts.push('（這個世界目前沒有對話。）','');return;}threads.forEach((t,i)=>{if(i)parts.push('','---','','### 下一個聊天室','');parts.push(threadChapter(t,character,world,i,threads.length,3),'');});});return parts.join('\n');}
 async function action(name){if(autoTask)await stopAutomatic();if(busy){busyNotice();return;}
+ if(name==='retry-daily-life'){await runAutomatic(()=>runDailyLife({force:true}),{manual:true});return;}
  if(name==='thread-model'||name==='character-model'){modelPicker(name==='thread-model'?'thread':'character');return;}
  if(await extrasAction(name))return;
  if(name==='clear-player-avatar'){
