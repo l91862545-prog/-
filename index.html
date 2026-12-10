@@ -285,7 +285,7 @@ input[type=date]::-webkit-date-and-time-value{min-width:0;text-align:left}
 const copy=x=>structuredClone(x),id=()=>globalThis.crypto?.randomUUID?.()||'id-'+Date.now().toString(36)+'-'+Math.random().toString(36).slice(2),now=()=>new Date().toISOString();
 const PROACTIVE_RULE='以手機私訊方式主動聯絡，不描寫動作、環境、神態或內心，不用小說旁白或對話引號。自然延續近期話題、當前時間及獲授權的生活紀錄；可分享日常、關心、撒嬌或開新話題。每次 1～3 則短訊息，以 || 分隔，不重複提醒。';
 const DEFAULT_MODEL_SETTINGS=Object.freeze({provider:'mock',model:'mock-fixed',contextMessages:20,retryCount:0,maxOutputTokens:300});
-function normalizeOutputLimit(n){return Number.isInteger(n)&&n>=16?(n<=150?150:n<=300?300:600):300;}
+function normalizeOutputLimit(n){return Number.isInteger(n)&&n>=16?(n<=150?150:n<=300?300:n<=600?600:1200):300;}
 function normalizeModelSettings(value){const v=value&&typeof value==='object'?value:{};const contextMessages=Number(v.contextMessages),retryCount=Number(v.retryCount),maxOutputTokens=Number(v.maxOutputTokens);return {provider:typeof v.provider==='string'&&/^[a-z0-9._-]{1,60}$/i.test(v.provider)?v.provider:DEFAULT_MODEL_SETTINGS.provider,model:typeof v.model==='string'&&v.model.length<=120&&v.model.trim()?v.model.trim():DEFAULT_MODEL_SETTINGS.model,contextMessages:Number.isInteger(contextMessages)&&contextMessages>=1&&contextMessages<=50?contextMessages:DEFAULT_MODEL_SETTINGS.contextMessages,retryCount:Number.isInteger(retryCount)&&retryCount>=0&&retryCount<=2?retryCount:DEFAULT_MODEL_SETTINGS.retryCount,maxOutputTokens:normalizeOutputLimit(maxOutputTokens)};}
 function normalizeModelChoice(v){return v&&['gemini','openai','custom','mock'].includes(v.provider)&&typeof v.model==='string'&&!v.model.startsWith('__manual')&&/^[-a-zA-Z0-9_./:]{1,120}$/.test(v.model)?{provider:v.provider,model:v.provider==='mock'?'mock-fixed':v.model}:null;}
 function effectiveModel(w,character=scope(w).character,thread=scope(w).thread){const base=normalizeModelSettings(w.settings.model);const owns=thread&&w.worlds.some(x=>x.id===thread.worldId&&x.characterId===character?.id);return {...base,...normalizeModelChoice(character?.modelChoice),...(owns?normalizeModelChoice(thread.modelChoice):null)};}
@@ -494,7 +494,20 @@ function buildContents(request){
  }chosen.push({role:m.role==='assistant'?'model':'user',parts});used+=text.length;}
  return chosen.reverse();
 }
-function buildGeminiRequest(request,model){return {model,systemInstruction:{parts:[{text:buildSystem(request)}]},contents:buildContents(request),generationConfig:{maxOutputTokens:Number.isInteger(request?.request?.maxOutputTokens)?Math.max(16,Math.min(600,request.request.maxOutputTokens)):DEFAULT_MAX_OUTPUT_TOKENS}};}
+function geminiThinkingProfile(model){
+ const id=clean(model).toLowerCase();
+ if(/^gemini-(?:3\.6-flash|3\.5-flash-lite|3\.1-flash-lite|3(?:\.0)?-flash-preview)(?:$|[-_])/.test(id))return {thinkingLevel:'minimal',headroom:300};
+ if(/^gemini-(?:3\.[78]-flash|3\.\d+-pro|4-|flash-latest|pro-latest)/.test(id))return {thinkingLevel:'low',headroom:1200};
+ return null;
+}
+function geminiGenerationConfig(model,requestedMax,{probe=false}={}){
+ const base=Number.isInteger(requestedMax)?Math.max(16,Math.min(1200,requestedMax)):DEFAULT_MAX_OUTPUT_TOKENS;
+ const profile=geminiThinkingProfile(model);
+ if(!profile)return {maxOutputTokens:base};
+ const headroom=probe?Math.min(profile.headroom,512):profile.headroom;
+ return {maxOutputTokens:Math.min(4096,base+headroom),thinkingConfig:{thinkingLevel:profile.thinkingLevel,includeThoughts:false}};
+}
+function buildGeminiRequest(request,model){return {model,systemInstruction:{parts:[{text:buildSystem(request)}]},contents:buildContents(request),generationConfig:geminiGenerationConfig(model,request?.request?.maxOutputTokens)};}
 function providerError(message,status){const retryable=status===408||status===409||status===429||(status>=500&&status<=599);const code=status===401||status===403?'auth_error':status===429?'rate_limited':status>=500?'service_unavailable':'provider_error';return new C.ProviderError(message||'Gemini API 回覆失敗。',{code,retryable});}
 async function browserTransport(payload,{signal}={}){
  if(root.__TAURI__?.core?.invoke){
@@ -521,7 +534,7 @@ class GeminiProvider{
  async generate(request,{signal,model,onDelta}={}){const data=await this.transport(buildGeminiRequest(request,model),{signal});const content=clean(data?.text);if(!content)throw new C.ProviderError('Gemini API 沒有回傳可顯示的文字。',{code:'invalid_response'});onDelta?.(content);return {role:'assistant',content,mock:false};}
 }
 C.registerProvider(new GeminiProvider());
-const api={GeminiProvider,buildSystem,buildContents,buildGeminiRequest,browserTransport};
+const api={GeminiProvider,buildSystem,buildContents,geminiThinkingProfile,geminiGenerationConfig,buildGeminiRequest,browserTransport};
 if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.MoonlitGemini=api;
 })(globalThis);
 
@@ -543,7 +556,7 @@ async function probe(model,kind,{signal,timeoutMs=kind==='metadata'?15000:45000}
  if(!key)throw new ChatCore.ProviderError('請先儲存 Gemini API 金鑰。',{code:'key_missing'});
  if(!/^[-a-zA-Z0-9_.]{1,120}$/.test(model))throw new ChatCore.ProviderError('請檢查 Gemini 模型 ID。');
  const url='https://generativelanguage.googleapis.com/v1beta/models/'+encodeURIComponent(model);
- const body=kind==='metadata'?null:JSON.stringify({contents:[{role:'user',parts:[{text:'Reply OK.'}]}],generationConfig:{maxOutputTokens:64}});
+ const body=kind==='metadata'?null:JSON.stringify({contents:[{role:'user',parts:[{text:'Reply OK.'}]}],generationConfig:MoonlitGemini.geminiGenerationConfig(model,64,{probe:true})});
  const t=startTrace(model,kind,body?new TextEncoder().encode(body).length:0);
  try {await ChatCore.withDeadline(async bounded=>{
   const response=await fetch(url+(body?':generateContent':''),{method:body?'POST':'GET',signal:bounded,redirect:'error',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',headers:{'x-goog-api-key':key,...(body?{'content-type':'application/json'}:{})},...(body?{body}:{})});
@@ -1102,7 +1115,7 @@ async function runDailyLife({force=false}={}){
  if(!world.dailyPost&&!world.dailyDiary){if(force)toast('請先勾選並儲存自動更新項目。');return;}
  const model=C.effectiveModel(w(),character,null);
  if(model.provider==='mock'){if(force)toast('角色預設為示範模型，請先設定正式 API 模型。',true);return;}
- const tasks=[['posts','請發一則短短的日常動態。','dailyPost'],['diaries','請寫今天的一小段第一人稱日記。','dailyDiary']];
+ const tasks=[['posts','請發一則短短的日常動態。','dailyPost'],['diaries','請寫今天的一小段第一人稱日記，約 120–200 字，自然簡短，不要寫成長篇作文。','dailyDiary']];
  let pending=0,completed=0;
  for(const [collection,instruction,flag] of tasks){
   if(scope().world.id!==world.id||document.hidden||autoTask?.controller.signal.aborted)break;
@@ -1137,7 +1150,7 @@ async function lifeAction(name,character,world){
   const diary=name==='role-diary',key=diary?'diaries':'posts';
   if(diary&&w().life.diaries.some(row=>row.worldId===worldId&&row.date===today&&!LittleLife.isDemo(row))&&!confirm('重新生成並取代今天的日記？'))return true;
   await change(async d=>{
-   const text=await lifeText(d,diary?'請寫今天的一小段第一人稱私密日記。':'請發一則簡短的日常動態。',character);
+   const text=await lifeText(d,diary?'請寫今天的一小段第一人稱私密日記，約 120–200 字，自然簡短，不要寫成長篇作文。':'請發一則簡短的日常動態。',character);
    if(diary)d.life.diaries=d.life.diaries.filter(row=>row.worldId!==worldId||row.date!==today);
    worldRow(d,key,{author:character.name,text,date:today,comments:[]});
   },diary?'日記已存好。':'動態已發出。');return true;
@@ -1211,7 +1224,7 @@ function settingsPage(){const catalog=providerCatalog(),model=C.normalizeModelSe
  <button class="button primary" type="submit">儲存個人檔案</button></form></div>
  ${settingsExtras()}<div class="card"><div class="card-heading"><h2>閱讀偏好</h2></div><form id="settings-form" class="settings-form"><label class="field">閱讀字級<select name="fontSize">${[15,16,18,20].map(n=>`<option value="${n}" ${w().settings.fontSize===n?'selected':''}>${n}px</option>`).join('')}</select></label><button class="button primary" type="submit">儲存偏好</button></form></div>
  ${apiConnectionCard()}
- <div class="card"><div class="card-heading"><h2>全站預設模型與用量</h2><span class="tag">角色可獨立覆寫</span></div><form id="model-settings-form" class="settings-form"><label class="field">Provider<select id="provider-select" name="provider">${catalog.map(p=>`<option value="${esc(p.id)}" ${p.id===model.provider?'selected':''}>${esc(p.label)}</option>`).join('')}</select></label><label class="field">模型<select id="model-select" name="model">${models.map(x=>`<option value="${esc(x.id)}" ${x.id===model.model?'selected':''}>${esc(x.label)}</option>`).join('')}<option value="__custom__" ${!knownModel?'selected':''}>自訂 model ID…</option></select></label><label class="field">自訂 model ID<input id="custom-model-input" name="customModel" maxlength="120" value="${esc(customModel)}" placeholder="例如：gpt-6.2-sol"><small>只有選「自訂 model ID…」時使用。限英數、-、_、.；請貼服務商官方 model ID。</small></label><label class="field">模型回覆上限<select name="maxOutputTokens">${[[150,'極短訊息'],[300,'自然聊天（預設）'],[600,'較長回覆']].map(([n,label])=>`<option value="${n}" ${model.maxOutputTokens===n?'selected':''}>${n} tokens · ${label}</option>`).join('')}</select></label><label class="field">最近對話帶入數<select name="contextMessages">${[10,20,30,50].map(n=>`<option value="${n}" ${model.contextMessages===n?'selected':''}>${n} 則</option>`).join('')}</select></label><label class="field">暫時錯誤重試<select name="retryCount">${[0,1,2].map(n=>`<option value="${n}" ${model.retryCount===n?'selected':''}>${n===0?'不自動重試':n+' 次'}</option>`).join('')}</select></label><button class="button primary" type="submit">儲存模型設定</button></form><div class="provider-row"><span class="provider-symbol">${icon('moon')}</span><div><strong>${esc(provider?.label||model.provider)}</strong><p>${esc(provider?.description||'目前沒有載入這個 Provider。')}</p></div><span class="connected">${provider?.external?'外部服務':'本機測試'}</span></div><p class="hint">外部 Provider 只會把目前角色、目前世界、該世界參考資料與最近 N 則訊息送到妳選擇的服務商。聊天室以短訊息方式回覆。金鑰不包含在工作區和備份。</p></div>
+ <div class="card"><div class="card-heading"><h2>全站預設模型與用量</h2><span class="tag">角色可獨立覆寫</span></div><form id="model-settings-form" class="settings-form"><label class="field">Provider<select id="provider-select" name="provider">${catalog.map(p=>`<option value="${esc(p.id)}" ${p.id===model.provider?'selected':''}>${esc(p.label)}</option>`).join('')}</select></label><label class="field">模型<select id="model-select" name="model">${models.map(x=>`<option value="${esc(x.id)}" ${x.id===model.model?'selected':''}>${esc(x.label)}</option>`).join('')}<option value="__custom__" ${!knownModel?'selected':''}>自訂 model ID…</option></select></label><label class="field">自訂 model ID<input id="custom-model-input" name="customModel" maxlength="120" value="${esc(customModel)}" placeholder="例如：gpt-6.2-sol"><small>只有選「自訂 model ID…」時使用。限英數、-、_、.；請貼服務商官方 model ID。</small></label><label class="field">模型回覆上限<select name="maxOutputTokens">${[[150,'極短訊息'],[300,'自然聊天（預設）'],[600,'較長回覆'],[1200,'思考型模型／較長回覆']].map(([n,label])=>`<option value="${n}" ${model.maxOutputTokens===n?'selected':''}>${n} tokens · ${label}</option>`).join('')}</select></label><label class="field">最近對話帶入數<select name="contextMessages">${[10,20,30,50].map(n=>`<option value="${n}" ${model.contextMessages===n?'selected':''}>${n} 則</option>`).join('')}</select></label><label class="field">暫時錯誤重試<select name="retryCount">${[0,1,2].map(n=>`<option value="${n}" ${model.retryCount===n?'selected':''}>${n===0?'不自動重試':n+' 次'}</option>`).join('')}</select></label><button class="button primary" type="submit">儲存模型設定</button></form><div class="provider-row"><span class="provider-symbol">${icon('moon')}</span><div><strong>${esc(provider?.label||model.provider)}</strong><p>${esc(provider?.description||'目前沒有載入這個 Provider。')}</p></div><span class="connected">${provider?.external?'外部服務':'本機測試'}</span></div><p class="hint">外部 Provider 只會把目前角色、目前世界、該世界參考資料與最近 N 則訊息送到妳選擇的服務商。聊天室以短訊息方式回覆。金鑰不包含在工作區和備份。</p></div>
  <div class="card"><div class="card-heading"><h2>完整備份</h2><span class="tag">聊天室資料</span></div><p>包含全部角色的聊天、人設、世界／IF 記憶、參考資料、模型偏好、動態、日記及生活紀錄。金鑰不包含在備份內。故事館已獨立保存，不會混進這份備份。匯入會取代目前整份聊天室資料。</p><div class="button-row"><button class="button primary" data-action="export-backup">${icon('download')}匯出整包備份</button><label class="button secondary upload-label">${icon('upload')}還原備份<input id="backup-file" type="file" accept=".json,application/json" hidden></label></div><div class="notice">瀏覽器資料可能被清除，也不會在不同裝置自動同步。更新 GitHub 前請匯出完整備份；不要刪除主畫面 App。Safari 與主畫面 App 的資料可能分開保存。</div></div>
  <div class="card"><div class="card-heading"><h2>角色資料包</h2><span class="tag">只搬目前角色</span></div><p>預設只帶人設、頭像、世界設定與參考資料。共同記憶和聊天紀錄預設不帶。</p><label class="checkbox"><input id="include-history" type="checkbox">一併帶走角色記憶、卡片、世界筆記與聊天</label><div class="button-row"><button class="button secondary" data-action="export-character">${icon('download')}匯出角色包</button><button class="button secondary" data-action="export-character-story">${icon('download')}匯出角色完整紀錄</button><label class="button secondary upload-label">${icon('upload')}加入角色包<input id="package-file" type="file" accept=".json,application/json" hidden></label></div><small class="hint">參考資料會隨設定匯出；若裡面有私人經歷，請自行檢查。匯入角色包會新增角色，不會覆蓋現有角色。</small></div>
  <div class="storage-footer">${icon('shield')}<div><strong>${esc(repo.name)}</strong><span>${w().characters.length} 位角色 · ${w().worlds.length} 個世界 · ${w().messages.length} 則訊息</span></div><span class="version">WEB</span></div></div></section>`;}
