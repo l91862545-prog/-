@@ -787,9 +787,9 @@ const icon=n=>`<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke
 const avatar=(c,cls='')=>c.avatar?`<img class="avatar ${cls}" src="${esc(c.avatar)}" alt="${esc(c.name)}的頭像">`:`<span class="avatar initials ${cls}" aria-hidden="true">${esc(c.name.slice(0,1))}</span>`;
 let service,repo,view='chat',busy=false,drawer=false,search='',drafts=new Map(),toastTimer,sendError='';
 let autoTask=null,autoPausedUntil=0,networkController=null;
-function refreshOperation(){const panel=$('#operation-status');if(!panel)return;panel.hidden=!(busy||autoTask);if(panel.hidden)return;$('#operation-label').textContent=autoTask?'自動工作進行中（點選功能會停止等待）':networkController||service?.activeController?'正在等候 API 回覆':'正在處理本機資料';$('#operation-stop').hidden=!(autoTask||networkController||service?.activeController);}
+function refreshOperation(){const panel=$('#operation-status');if(!panel)return;panel.hidden=!(busy||autoTask);if(panel.hidden)return;$('#operation-label').textContent=autoTask?(autoTask.nonBlocking?'正在背景更新今日動態與日記…':'自動工作進行中（點選功能會停止等待）'):networkController||service?.activeController?'正在等候 API 回覆':'正在處理本機資料';$('#operation-stop').hidden=!(autoTask||networkController||service?.activeController);}
 function cancelOperation(){autoPausedUntil=Date.now()+60000;autoTask?.controller.abort();networkController?.abort();service?.cancel();}
-function runAutomatic(task,{manual=false}={}){if(autoTask||busy||!service||document.hidden||$('#modal').open||drawer||(!manual&&Date.now()<autoPausedUntil))return;const controller=new AbortController(),job={controller,promise:null};autoTask=job;job.promise=Promise.resolve().then(()=>{if(!controller.signal.aborted)return task();}).catch(e=>{if(!controller.signal.aborted)toast(e.message||'自動工作失敗。',true);}).finally(()=>{if(autoTask===job)autoTask=null;refreshOperation();});return job.promise;}
+function runAutomatic(task,{manual=false,nonBlocking=false}={}){if(autoTask||busy||!service||document.hidden||$('#modal').open||drawer||(!manual&&Date.now()<autoPausedUntil))return;const controller=new AbortController(),job={controller,promise:null,nonBlocking};autoTask=job;refreshOperation();job.promise=Promise.resolve().then(()=>{if(!controller.signal.aborted)return task();}).catch(e=>{if(!controller.signal.aborted)toast(e.message||'自動工作失敗。',true);}).finally(()=>{if(autoTask===job)autoTask=null;refreshOperation();});return job.promise;}
 async function stopAutomatic(){const job=autoTask;autoPausedUntil=Date.now()+60000;if(job){cancelOperation();await job.promise;}}
 function busyNotice(){toast('目前正在處理資料；可以使用上方停止按鈕結束 API 等候。');}
 async function taskNetwork(fn,timeoutMs){const controller=new AbortController(),signal=autoTask?.controller.signal;const cancel=()=>controller.abort();if(signal?.aborted)cancel();else signal?.addEventListener('abort',cancel,{once:true});networkController=controller;refreshOperation();try{return await C.withDeadline(fn,{signal:controller.signal,timeoutMs});}finally{signal?.removeEventListener('abort',cancel);if(networkController===controller)networkController=null;refreshOperation();}}
@@ -1002,7 +1002,7 @@ function bindLife(){
    const current=d.worlds.find(row=>row.id===world.id);
    current.dailyPost=form.has('post');
    current.dailyDiary=form.has('diary');current.lifeAccess=form.has('lifeAccess');
-  },'日常更新設定已儲存。')){runAutomatic(()=>runDailyLife({force:true}),{manual:true});}
+  },'日常更新設定已儲存。')){runAutomatic(()=>runDailyLife({force:true}),{manual:true,nonBlocking:true});}
  };
  for(const button of document.querySelectorAll('[data-group-manage]')){
   button.onclick=()=>manageGroup(button.dataset.groupManage);
@@ -1109,6 +1109,17 @@ function dailyLifePanel(world,character){
  });
  return `<p class="hint">自動更新使用：${esc(model.provider)} / ${esc(model.model)}。僅在小倉庫開啟且選中此世界時執行。</p>${rows.join('')}`;
 }
+function hasPendingDaily(){
+ if(!service)return false;
+ const {world,character}=scope(),today=LittleLife.localDate();
+ if(!world||(!world.dailyPost&&!world.dailyDiary))return false;
+ if(C.effectiveModel(w(),character,null).provider==='mock')return false;
+ return [['posts','dailyPost'],['diaries','dailyDiary']].some(([c,f])=>world[f]&&!dailyDone(w(),world.id,today,c)&&!(Date.now()<(dailyAttempts.get(world.id+':'+today+':'+c)?.next||0)));
+}
+function startDaily(){
+ if(!hasPendingDaily())return;
+ return runAutomatic(()=>runDailyLife(),{manual:true,nonBlocking:true});
+}
 async function runDailyLife({force=false}={}){
  if(!service||busy||document.hidden||$('#modal').open)return;
  const {world,character}=scope(),today=LittleLife.localDate();
@@ -1123,17 +1134,25 @@ async function runDailyLife({force=false}={}){
   const key=world.id+':'+today+':'+collection,previous=dailyAttempts.get(key);
   if(!force&&previous&&Date.now()<previous.next)continue;
   pending++;
-  let failure='';
-  const ok=await change(async d=>{
-   if(dailyDone(d,world.id,today,collection))return;
-   const text=await lifeText(d,instruction,character);
+  let failure='',ok=false;
+  try{
+   const snapshot=C.copy(w());
+   const text=await lifeText(snapshot,instruction,character);
    if(!text||/^（示範）/.test(text))throw Error('模型未回傳正式內容。');
-   d.life[collection].push({id:C.id(),worldId:world.id,author:character.name,date:today,text,automatic:true,comments:[]});
-  },undefined,true,e=>{failure=String(e?.message||'更新失敗').slice(0,300);});
+   if(scope().world.id!==world.id||autoTask?.controller.signal.aborted)throw new C.ProviderError('已取消這次回覆。',{code:'cancelled'});
+   await service.change(d=>{
+    if(dailyDone(d,world.id,today,collection))return;
+    d.life[collection].push({id:C.id(),worldId:world.id,author:character.name,date:today,text,automatic:true,comments:[]});
+   });
+   ok=true;
+  }catch(e){
+   failure=String(e?.message||'更新失敗').slice(0,300);
+   if(!autoTask?.controller.signal.aborted&&force)toast(failure,true);
+  }
   if(ok){dailyAttempts.delete(key);completed++;}
-  else if(autoTask?.controller.signal.aborted){dailyAttempts.set(key,{state:'cancelled',next:Date.now()+60000});}
+  else if(autoTask?.controller.signal.aborted){dailyAttempts.set(key,{state:'cancelled',next:Date.now()+15000});}
   else {dailyAttempts.set(key,{state:'failed',error:failure||'更新失敗',next:Date.now()+15*60000});}
-  if(view==='feed')render(true);
+  if(view==='feed'&&!busy)render(true);
  }
  if(force&&!autoTask?.controller.signal.aborted){if(!pending)toast('今日已完成，無須重複生成。');else if(completed===pending)toast('今日自動更新已完成。');else toast('部分更新未完成，請查看上方狀態。',true);}
 }
@@ -1229,13 +1248,13 @@ function settingsPage(){const catalog=providerCatalog(),model=C.normalizeModelSe
  <div class="card"><div class="card-heading"><h2>角色資料包</h2><span class="tag">只搬目前角色</span></div><p>預設只帶人設、頭像、世界設定與參考資料。共同記憶和聊天紀錄預設不帶。</p><label class="checkbox"><input id="include-history" type="checkbox">一併帶走角色記憶、卡片、世界筆記與聊天</label><div class="button-row"><button class="button secondary" data-action="export-character">${icon('download')}匯出角色包</button><button class="button secondary" data-action="export-character-story">${icon('download')}匯出角色完整紀錄</button><label class="button secondary upload-label">${icon('upload')}加入角色包<input id="package-file" type="file" accept=".json,application/json" hidden></label></div><small class="hint">參考資料會隨設定匯出；若裡面有私人經歷，請自行檢查。匯入角色包會新增角色，不會覆蓋現有角色。</small></div>
  <div class="storage-footer">${icon('shield')}<div><strong>${esc(repo.name)}</strong><span>${w().characters.length} 位角色 · ${w().worlds.length} 個世界 · ${w().messages.length} 則訊息</span></div><span class="version">WEB</span></div></div></section>`;}
 function bind(){
- document.querySelectorAll('[data-view]').forEach(b=>b.onclick=async()=>{if(autoTask)await stopAutomatic();if(busy){busyNotice();return;}retainDraft();view=b.dataset.view;drawer=false;render();if(view==='chat')markCurrentThreadRead();});
+ document.querySelectorAll('[data-view]').forEach(b=>b.onclick=async()=>{if(autoTask&&!autoTask.nonBlocking)await stopAutomatic();if(busy){busyNotice();return;}retainDraft();view=b.dataset.view;drawer=false;render();if(view==='chat')markCurrentThreadRead();if(view==='feed')startDaily();});
  document.querySelectorAll('[data-action]').forEach(b=>b.onclick=()=>action(b.dataset.action).catch(e=>toast(e.message||'操作失敗。',true)));
  for(const bindOptional of [bindLife,bind28,bindMultiAPI])try{bindOptional();}catch(e){console.error('部分功能初始化失敗',e);toast('部分功能暫時無法載入，仍可開啟選單及備份。',true);}
  $('#character-select').onchange=e=>selectCharacter(e.target.value);
  if($('#world-select'))$('#world-select').onchange=e=>selectWorld(e.target.value);
  $('#thread-search').oninput=e=>{if(busy)return;const pos=e.target.selectionStart;search=e.target.value;retainDraft();render();$('#thread-search').focus();$('#thread-search').setSelectionRange(pos,pos);};
- document.querySelectorAll('[data-thread]').forEach(b=>b.onclick=async()=>{if(autoTask)await stopAutomatic();if(await change(d=>{d.selected.threadId=b.dataset.thread;markThreadRead(d,b.dataset.thread);})){view='chat';drawer=false;render();}});
+ document.querySelectorAll('[data-thread]').forEach(b=>b.onclick=async()=>{if(autoTask&&!autoTask.nonBlocking)await stopAutomatic();if(await change(d=>{d.selected.threadId=b.dataset.thread;markThreadRead(d,b.dataset.thread);})){view='chat';drawer=false;render();}});
  document.querySelectorAll('[data-world]').forEach(b=>b.onclick=()=>selectWorld(b.dataset.world));
  document.querySelectorAll('[data-prompt]').forEach(b=>b.onclick=()=>{$('#message-input').value=b.dataset.prompt;resizeInput();$('#message-input').focus();});
  for(const button of document.querySelectorAll('[data-quote]')){
@@ -1334,7 +1353,7 @@ async function send(event){
  if(content)await submitMessage(content);
 }
 async function submitMessage(content,options={}){
- if(autoTask&&!options.automatic)await stopAutomatic();
+ if(autoTask&&!autoTask.nonBlocking&&!options.automatic)await stopAutomatic();
  if(busy){busyNotice();return;}
  retainDraft();
  const key=draftKey(),button=$('.send-button'),input=$('#message-input');
@@ -1436,8 +1455,8 @@ function threadMarkdown(thread,character,world,{heading=1,includeMeta=true,inclu
 function threadChapter(thread,character,world,index,total,heading){const rows=messagesForThread(thread.id),prefix='#'.repeat(heading),created=exportDate(thread.createdAt)||'—',updated=exportDate(thread.updatedAt)||created;return [prefix+' 聊天室 '+(index+1)+' / '+total+'｜'+thread.title,'','> 建立：'+created+'　｜　最近更新：'+updated+'　｜　'+roomLabel(thread)+'　｜　'+rows.length+' 則訊息','',threadMarkdown(thread,character,world,{heading:Math.min(6,heading+1),includeMeta:false,includeTitle:false})].join('\n');}
 function worldMarkdown(character,world){const parts=['# '+character.name+'｜'+world.name,'','角色：'+character.name,'世界：'+world.name,'匯出時間：'+exportStamp(),''];const threads=sortedThreads(world.id);if(!threads.length)parts.push('（這個世界目前沒有對話。）','');else threads.forEach((t,i)=>{if(i)parts.push('','---','','## 下一個聊天室','');parts.push(threadChapter(t,character,world,i,threads.length,2),'');});return parts.join('\n');}
 function characterMarkdown(character){const parts=['# '+character.name+'｜全部劇情','','角色：'+character.name,'匯出時間：'+exportStamp(),''];const worlds=w().worlds.filter(x=>x.characterId===character.id);worlds.forEach((world,wi)=>{if(wi)parts.push('','---','','# 下一個世界','');parts.push('## 世界 '+(wi+1)+' / '+worlds.length+'｜'+world.name,'');const threads=sortedThreads(world.id);if(!threads.length){parts.push('（這個世界目前沒有對話。）','');return;}threads.forEach((t,i)=>{if(i)parts.push('','---','','### 下一個聊天室','');parts.push(threadChapter(t,character,world,i,threads.length,3),'');});});return parts.join('\n');}
-async function action(name){if(autoTask)await stopAutomatic();if(busy){busyNotice();return;}
- if(name==='retry-daily-life'){await runAutomatic(()=>runDailyLife({force:true}),{manual:true});return;}
+async function action(name){if(autoTask&&(!autoTask.nonBlocking||['retry-daily-life','role-post','role-diary','delete-world','delete-character','export-backup','clear-gemini-key','clear-custom-api','character-model'].includes(name)))await stopAutomatic();if(busy){busyNotice();return;}
+ if(name==='retry-daily-life'){await runAutomatic(()=>runDailyLife({force:true}),{manual:true,nonBlocking:true});return;}
  if(name==='thread-model'||name==='character-model'){modelPicker(name==='thread-model'?'thread':'character');return;}
  if(await extrasAction(name))return;
  if(name==='clear-player-avatar'){
@@ -1544,9 +1563,9 @@ function messageMenu(id){
 
 async function runProactive28(){if(!service||busy||document.hidden||$('#modal').open||view!=='chat'||$('#message-input')?.value.trim())return;const {world,thread}=scope(),p=world.proactive;if(!p?.enabled||!thread||!Number.isFinite(p.next)||Date.now()<p.next)return;const now=new Date(),hm=now.toTimeString().slice(0,5),a=p.start||'00:00',b=p.end||'06:00';if(p.quiet&&a!==b&&(a<b?hm>=a&&hm<b:hm>=a||hm<b))return;const recent=w().messages.filter(m=>m.threadId===thread.id).at(-1);if(recent&&Date.now()-Date.parse(recent.createdAt)<p.hours*3600000)return;const next=Date.now()+p.hours*3600000*(0.85+Math.random()*0.3);if(await change(d=>{d.worlds.find(x=>x.id===world.id).proactive.next=next;})&&!autoTask?.controller.signal.aborted)await submitMessage('',{proactive:true,automatic:true});}
 
-async function init(){try{repo=await ChatStorage.open();let data=await repo.load();if(!data){data=C.validate(C.seed());await repo.save(data);}else{const needs=!data.settings?.extras?.firstSeen;data=C.validate(data);if(needs)await repo.save(data);}service=new C.WorkspaceService(repo,data);render();const tick=()=>runAutomatic(async()=>{await runDailyLife();if(!autoTask?.controller.signal.aborted)await runExtras();if(!autoTask?.controller.signal.aborted)await runProactive28();});setInterval(tick,60000);setTimeout(tick,8000);}catch(e){$('#app').innerHTML=`<main class="fatal"><span class="brand-icon">${icon('moon')}</span><h1>本機資料暫時無法開啟</h1><p>${esc(e.message)}</p><p>請確認 Safari 允許網站儲存，再重新整理。</p><button class="button primary" onclick="location.reload()">重新整理</button></main>`;}}
+async function init(){try{repo=await ChatStorage.open();let data=await repo.load();if(!data){data=C.validate(C.seed());await repo.save(data);}else{const needs=!data.settings?.extras?.firstSeen;data=C.validate(data);if(needs)await repo.save(data);}service=new C.WorkspaceService(repo,data);render();const tick=()=>runAutomatic(async()=>{await runDailyLife();if(!autoTask?.controller.signal.aborted)await runExtras();if(!autoTask?.controller.signal.aborted)await runProactive28();});setInterval(tick,60000);setTimeout(startDaily,1200);setTimeout(tick,8000);}catch(e){$('#app').innerHTML=`<main class="fatal"><span class="brand-icon">${icon('moon')}</span><h1>本機資料暫時無法開啟</h1><p>${esc(e.message)}</p><p>請確認 Safari 允許網站儲存，再重新整理。</p><button class="button primary" onclick="location.reload()">重新整理</button></main>`;}}
 document.addEventListener('keydown',e=>{if(e.key==='Escape'&&drawer){drawer=false;render();}});
-document.addEventListener('visibilitychange',()=>{if(document.hidden){if(autoTask)cancelOperation();}else setTimeout(()=>runAutomatic(async()=>{await runDailyLife();if(!autoTask?.controller.signal.aborted)await runExtras();if(!autoTask?.controller.signal.aborted)await runProactive28();}),1500);});
+document.addEventListener('visibilitychange',()=>{if(document.hidden){if(autoTask)cancelOperation();}else{setTimeout(startDaily,800);setTimeout(()=>runAutomatic(async()=>{await runDailyLife();if(!autoTask?.controller.signal.aborted)await runExtras();if(!autoTask?.controller.signal.aborted)await runProactive28();}),2500);}});
 document.addEventListener('pointerdown',()=>{autoPausedUntil=Date.now()+60000;},{passive:true});
 $('#operation-stop').onclick=()=>{cancelOperation();};
 function updateViewport(){const v=window.visualViewport;const root=document.documentElement;root.style.setProperty('--visible-height',Math.round(v?.height||window.innerHeight)+'px');root.style.setProperty('--visible-top',Math.max(0,Math.round(v?.offsetTop||0))+'px');fitGiftDialog();}
